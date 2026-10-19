@@ -808,6 +808,46 @@ current form looks the way it does, and which alternatives were tried and reject
 python .\fit_dsg_touchup.py --so 60000 --so-fixed --error-abs 1000 --error-rel 0 --exponent 2.9 --x-station 54 --tag dsg_so60_eq_m29
 ```
 
+### Memory law: Monismith (2017) dynamics for G (tried, not adopted)
+- **Form** (`monismith_refined_proposal.md`, `src/mrzecest/memory_law.py`). The family
+  $d\ell/dt = \ell^{\gamma}(\ell^{-k} - q)/(k\tau_0)$ for $\ell = L/L_0$, $k = -1/b$, maps exactly to
+  $d\ln G/dt = (G/g_{\text{ref}})^{m}(Q_c - G)/\beta$ with $m = -b(1-\gamma)$, $\tau_0 = \beta/g_{\text{ref}}$.
+  $\gamma = 1$ is the g-model, $\gamma = 0$ Monismith's prismatic law. Equilibrium and $\tau_0$ at
+  $g_{\text{ref}}$ are shared, so the profile, taps and `beta_log10` keep their meaning and no
+  parameter is added. Model key `memory_gamma` (`g_model` section; absent = 1),
+  `fit_ssgam.py --memory-gamma`. The UKF, seasonal inverse and `fit_ssgam_multi` reject
+  `memory_gamma != 1`.
+- **Where it acts.** Relative to the g-model, the response rate is scaled by
+  $(G/g_{\text{ref}})^{0.19}$: slower below 10,000 cfs, faster above. Martinez sits at 10,000 µS/cm
+  near G ≈ 26,000 cfs and at 5,000 near 44,000 (steady profile), so in the regime of interest
+  Monismith is 10–30% *faster*, not slower.
+- **Results** (refits from the same seeds, b = −0.19). 15-min RMSE cal / withheld:
+
+  | | no energy | with energy (AFTERSYM) |
+  |---|---|---|
+  | γ = 1 (g-model) | 2128 / 2636 | 2095 / 2610 |
+  | γ = 0 (Monismith) | 2126 / 2629 | 2092 / 2601 |
+  | γ = 2 | 2145 / 2658 | – |
+  | γ = 3 | 2182 / 2697 | – |
+
+  The refit moves `beta_log10` against γ (10.132, 10.121, 10.106, 10.086 for γ = 0–3), which
+  cancels most of the change in response speed. Monismith costs a little at the fresh end
+  (log10 NDO > 60,000 NSE, cal, 0.645 → 0.625 with energy).
+- **Salinity return after spring freshening** (`example/memory_event_diagnostics.py`): every
+  model returns salinity early, median about 7 days at 5,000 µS/cm (cal and withheld) and 2
+  (cal) to 10 (withheld) days at 10,000. The lag is unchanged within about a day across γ = 0–3,
+  with or without energy. The early return is not a memory-law effect; candidates are spring
+  outflow accounting (consistent with the positive wet-year Jun–Jul flow error) or an omitted
+  process.
+- **Flow pulses** (same script, 40 pulses): the minimum EC is too salty, log10(model/obs)
+  0.12 cal and 0.25 withheld; Monismith reduces this slightly (0.10 / 0.22). Timing of the
+  minimum is within about 2 days.
+
+```powershell
+python fit_ssgam.py --seed model_ndoi_smcd_ssgam_b0.19_k7_energy.yaml --energy both --memory-gamma 0
+python memory_event_diagnostics.py --models ssgam_b0.19_k7_energy ssgam_b0.19_k7_energy_mg0 --thresholds 5000 10000 15000
+```
+
 ### Observed amplitude–salinity shape (from the diagnostic)
 - Tidal EC amplitude rises steeply to subtidal EC $\approx$ 10 mS/cm, then a broad
   **high plateau** (~14–16 mS/cm) with a slight decline; the fully-marine roll-off

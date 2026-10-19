@@ -47,10 +47,15 @@ def main():
                         "xi = gamma (displacement x (E/E_ref)**-gamma)")
     p.add_argument("--energy-ref", type=float, default=None,
                    help="reference tidal energy (ft^2); default May-Oct median over the fit window")
+    p.add_argument("--memory-gamma", type=float, default=None,
+                   help="memory-law exponent of G: 1 = g-model, 0 = Monismith (2017) prismatic; "
+                        "default the seed's (1 for a dsg seed)")
     p.add_argument("--tag", default=None, help="output suffix; default ssgam_b<|b|>_k<n_basis>")
     args = p.parse_args()
 
     suffix = {"none": "", "g": "_eg", "xi": "_exi", "both": "_energy"}[args.energy]
+    if args.memory_gamma is not None and args.memory_gamma != 1.0:
+        suffix += f"_mg{args.memory_gamma:g}"
     tag = args.tag or f"ssgam_b{abs(args.x2_exponent):g}_k{args.n_basis}" + suffix
     configure_logging(package_name="mrzecest", level=logging.INFO,
                       logdir=Path("logs"), logfile_prefix=f"fit_{args.ndo_source}_{tag}")
@@ -77,11 +82,13 @@ def main():
         g_ref=args.g_ref, sb=args.sb, beta_bounds=beta_bounds, error_model=error_model,
         curvature_penalty=args.penalty, fit_energy_g=args.energy in ("g", "both"),
         fit_energy_xi=args.energy in ("xi", "both"), energy_ref=args.energy_ref,
+        memory_gamma=args.memory_gamma,
     )
     print(f"ssgam fit: success={result.success} cost={result.cost:.6g} nfev={result.nfev} "
           f"in {time.perf_counter() - t0:.0f} s")
     print(f"beta_log10={model['beta_log10']:.4f} (seed {seed['beta_log10']:.4f})  "
-          f"c={model['x2_scale_km']:.3f} km  b={model['x2_exponent']:g}  area_coef={model['area_coef']:.3g}")
+          f"c={model['x2_scale_km']:.3f} km  b={model['x2_exponent']:g}  area_coef={model['area_coef']:.3g}  "
+          f"memory_gamma={model['memory_gamma']:g}")
     print(f"taps (km): {[round(a, 3) for a in model['afilt']]}  sum={sum(model['afilt']):.3f}")
     print(f"energy: E_ref={model['energy_ref']:.4g} ft^2  kappa (G in L)={model['energy_g_exponent']:+.3f}  "
           f"gamma (xi)={model['energy_xi_exponent']:+.3f}")

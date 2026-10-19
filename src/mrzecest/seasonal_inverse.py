@@ -40,7 +40,7 @@ from mrzecest.ec_boundary import (
     _sigmoid, build_common_features, ec_kernel, ec_kernel_dsg, g_kernel, ndo_mod,
 )
 from mrzecest.fitting_util import validate_model
-from mrzecest.ssgam import PAD, kernel_args, ssgam_kernel, validate_ssgam_model
+from mrzecest.ssgam import MEMORY_GAMMA_DEFAULT, PAD, kernel_args, ssgam_kernel, validate_ssgam_model
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +138,8 @@ class _ForwardModel:
         tide = model.get("tide_model")
         if tide == "ssgam":
             validate_ssgam_model(model)
+            if float(model.get("memory_gamma", MEMORY_GAMMA_DEFAULT)) != MEMORY_GAMMA_DEFAULT:
+                raise ValueError("seasonal inverse supports only the g-model memory law (memory_gamma = 1)")
         elif tide in ("gate", "dsg"):
             validate_model(model)
         else:

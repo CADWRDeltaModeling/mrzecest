@@ -47,7 +47,8 @@ from vtools import cosine_lanczos
 
 from mrzecest.ec_boundary import g_kernel
 from mrzecest.ssgam import (
-    ec_est_ssgam, is_ssgam_yaml, kernel_args, profile_bounds, profile_ec, read_ssgam_yaml, station_models,
+    MEMORY_GAMMA_DEFAULT, ec_est_ssgam, is_ssgam_yaml, kernel_args, profile_bounds, profile_ec,
+    read_ssgam_yaml, station_models,
 )
 
 __all__ = ["SsgamFilterConfig", "compute_ssgam_drivers", "run_ssgam_filter", "transport_partition"]
@@ -246,6 +247,8 @@ def run_ssgam_filter(drivers, model, ec_obs, cfg=None, station_errors=None):
         uncertainty only).
     """
     cfg = cfg or SsgamFilterConfig()
+    if float(model.get("memory_gamma", MEMORY_GAMMA_DEFAULT)) != MEMORY_GAMMA_DEFAULT:
+        raise ValueError("run_ssgam_filter supports only the g-model memory law (memory_gamma = 1)")
     idx = drivers.index
     N = len(idx)
     dt_sec = float((idx[1] - idx[0]).total_seconds())
