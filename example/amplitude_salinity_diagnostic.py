@@ -43,6 +43,7 @@ from vtools import cosine_lanczos, hours
 from ndo_chooser import get_ndo
 
 from mrzecest.ec_boundary import ec_est_yaml
+from mrzecest.logging_config import configure_logging
 import logging
 
 
@@ -97,7 +98,7 @@ def _binned_median(x, y, bins):
 
 
 def main():
-    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    configure_logging(package_name="mrzecest", level=logging.WARNING)
 
     _analytic_amp_curve()
 

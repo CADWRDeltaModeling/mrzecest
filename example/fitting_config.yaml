@@ -18,18 +18,28 @@ fit_run:
   #end: "2018-12-29"
   #start: "2004-06-05"       # The fitting period. Data must amply cover this period
   #end: "2016-12-29"
-  start: "2018-06-05"       # The fitting period. Data must amply cover this period
-  end: "2024-09-30"  
+  start: "2015-05-05"       # The fitting period. Data must amply cover this period
+  end: "2025-09-01"  
   solver: powell            # L-BFGS-B  or powell. L-BFGS-B is faster, but tends to get stuck
   tol: 5e-3
+  touchup_weight_power: 0.7 # high-EC weighting for the LS touch-up's absolute-EC-unit SSE:
+                            # weight_i = (obs_ec_i / median(obs_ec))**touchup_weight_power, applied
+                            # as w_i*(EC_pred-EC_obs)_i before squaring (PEST-style Phi = sum(w_i^2 r_i^2)).
+                            # 0 = unweighted (original). Not the same knob as inner.weight_power below
+                            # (that one's on the baseline GLM and was tried/reverted); this one is
+                            # experimental and untested so far. Produces a message about effective sample size,
+                            # since emphasizing the high-EC points reduces the effective sample size. That 
+                            # should be kept well above 50%.
   inner:
     b0:                     # if omitted b0 will be fitted. This changes the values/interpretation of the other parameters
       fix: true             # fixing it to zero establishes sb as the "asymptotic low" value of EC.
       value: 0.0            # There seems to be little benefit making bo != 0., but we allowed for the possibility early on
-    weight_power: 0.0       # high-EC weighting for the inner Gamma GLM: var_weights = y**weight_power.
+    weight_power: 0.7       # high-EC weighting for the inner Gamma GLM: var_weights = y**weight_power.
                             # 0 = unweighted (original). Tried 1.0: it destabilized the fit (energy_coef
                             # collapsed) and worsened the amplitude rising limb without lifting the plateau,
-                            # so reverted to 0. Kept as a knob.
+                            # so reverted to 0. Kept as a knob.Produces a message about effective sample size,
+                            # since emphasizing the high-EC points reduces the effective sample size. That 
+                            # should be kept well above 50%.
   outer_params:  
     - key: beta_log10       # Original units are [cfs] * T where T is time. 
       x0: 10.32              # ~ 10 is typical for cfs and seconds
