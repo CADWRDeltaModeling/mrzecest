@@ -69,22 +69,49 @@ def gcalc(ndo, log10beta=10.1, g0=5000.0):
 
 @numba.jit
 def g_kernel(ndo, beta, g0, dt):
-    """numpy based integration kernel for g(t)
-    using trapezoidal method and numba."""
-    div2dt = 2.0 * beta / dt  # units?
-    g = np.empty(len(ndo), dtype=float)
+    """numpy based integration kernel for g(t) using an implicit trapezoidal
+    (Crank-Nicolson) step, solved in log-space (u = log(g)) via Newton's method.
+
+    The underlying ODE beta*dg/dt = g*(q-g) has g=0 as an unstable equilibrium
+    when q>0 but a *stable* (attracting) one when q<0 -- i.e. the true
+    continuous solution, started positive, never goes negative, even when the
+    (area/energy-corrected) modified NDO q(t) driving the model swings
+    negative. Solving directly for g via the closed-form quadratic root can
+    still push g negative (or make the discriminant go complex) under a
+    transient negative-q excursion, and because g feeds forward, one bad step
+    poisons every subsequent step. Integrating u = log(g) instead removes the
+    positivity constraint from the unknown entirely (g = exp(u) is positive
+    for any real u), matching the true dynamics and eliminating that failure
+    mode without any ad hoc clamping.
+    """
+    div2dt = 2.0 * beta / dt  # units: cfs/s per (cfs*s) -> 1/s
+    a = 1.0 / div2dt  # = dt / (2*beta)
+    ntime = len(ndo)
+    g = np.empty(ntime, dtype=np.float64)
     g[0] = g0
-    ntime = len(g)
+    # g0 is the true initial condition seeding the recursion (previously the
+    # kernel silently discarded g0 as a mere display label and always started
+    # from ndo[0] instead -- a latent bug, since a caller-supplied g0 never
+    # actually affected the trajectory). Fall back to a tiny positive value
+    # if g0 <= 0 to keep log(g0) finite.
     qpast = ndo[0]
-    gpast = qpast
+    u = np.log(g0) if g0 > 0.0 else np.log(1e-6)
     for i in np.arange(1, ntime):
         q = ndo[i]
-        qterm = q - div2dt
-        gnew = 0.5 * (
-            qterm + np.sqrt(qterm**2 - 4 * (gpast**2 - gpast * (qpast + div2dt)))
-        )
-        g[i] = gnew
-        gpast = gnew
+        # Trapezoidal update in u: u_new = u_old + a*[(qpast - exp(u_old)) + (q - exp(u_new))]
+        # Rearranged as F(x) = x - c + a*exp(x) = 0, with F' = 1 + a*exp(x) > 0
+        # (strictly monotonic/convex), so Newton's method converges reliably.
+        c = u + a * (qpast - np.exp(u) + q)
+        x = u  # previous u is an excellent initial guess (a is tiny in practice)
+        for _ in range(50):
+            ex = np.exp(x)
+            fx = x - c + a * ex
+            dx = fx / (1.0 + a * ex)
+            x -= dx
+            if abs(dx) < 1e-12:
+                break
+        u = x
+        g[i] = np.exp(u)
         qpast = q
     return g
 
@@ -411,6 +438,11 @@ def build_common_features(
 
 def ec_est_yaml(ndo, elev, yaml_fn, start=None, end=None, return_components=False):
     """Estimate EC using a model specification YAML."""
+    from mrzecest import ssgam  # deferred: ssgam imports this module
+
+    if ssgam.is_ssgam_yaml(yaml_fn):
+        return ssgam.ec_est_ssgam(ndo, elev, ssgam.read_ssgam_yaml(yaml_fn), start=start, end=end,
+                                  return_components=return_components)
 
     model = read_model_yaml(yaml_fn)
     validate_model(model)
@@ -439,6 +471,11 @@ def ec_est_yaml(ndo, elev, yaml_fn, start=None, end=None, return_components=Fals
         front_width_frac=float(front["width_frac"]),
         g_thr_tide=float(model["g_thr_tide"]),
         width_frac_tide=float(model.get("width_frac_tide", 0.6)),
+        tide_model=model["tide_model"],
+        x_station_km=model.get("x_station_km"),
+        profile_exponent=model.get("profile_exponent"),
+        so_x2_scale_km=model.get("so_x2_scale_km", 0.0),
+        so_x2_exponent=model.get("so_x2_exponent", 0.0),
         start=start,
         end=end,
         return_components=return_components,
@@ -465,6 +502,11 @@ def ec_est(
     front_width_frac,
     g_thr_tide,
     width_frac_tide=0.6,
+    tide_model="gate",
+    x_station_km=None,
+    profile_exponent=None,
+    so_x2_scale_km=0.0,
+    so_x2_exponent=0.0,
     start=None,
     end=None,
     return_components=False,
@@ -500,6 +542,18 @@ def ec_est(
         Ocean salinity (upper bound for EC).
     sb : float
         Base salinity (lower bound for EC).
+    tide_model : {"gate", "dsg"}, default "gate"
+        ``"gate"``: additive tidal term ``W(g) * z_sum`` (``g_thr_tide``,
+        ``width_frac_tide``). ``"dsg"``: tide as a displacement of the station
+        along a self-similar salinity profile (Hutton et al. 2016),
+        see :func:`ec_kernel_dsg`; ``filt_coefs`` are then in km and the gate
+        parameters are unused.
+    x_station_km, profile_exponent : float, optional
+        Station distance from Golden Gate (km) and profile exponent ``m``;
+        required for ``tide_model="dsg"``.
+    so_x2_scale_km, so_x2_exponent : float, optional
+        X2-dependent ocean end-member (Hutton et al. 2016, eq. 6) for
+        ``tide_model="dsg"``; ``so_x2_scale_km=0`` (default) keeps ``so`` fixed.
     start : pandas.Timestamp or None, optional
         Start time for the output EC series. If None, uses the earliest time in the input.
     end : pandas.Timestamp or None, optional
@@ -676,9 +730,18 @@ def ec_est(
     ec = pd.Series(index=eval_index, dtype=float)
     logger.debug("solving for ec")
     width_tide = max(1e-6, float(width_frac_tide) * float(g_thr_tide))
-    ec.iloc[:] = ec_kernel(
-        g.to_numpy(), z_sum, beta0, beta1, npow, so, sb, g_thr_tide, width_tide
-    )
+    if tide_model == "dsg":
+        ec.iloc[:] = ec_kernel_dsg(
+            g.to_numpy(), z_sum, beta0, beta1, npow, so, sb,
+            float(x_station_km), float(profile_exponent),
+            float(so_x2_scale_km), float(so_x2_exponent),
+        )
+    elif tide_model == "gate":
+        ec.iloc[:] = ec_kernel(
+            g.to_numpy(), z_sum, beta0, beta1, npow, so, sb, g_thr_tide, width_tide
+        )
+    else:
+        raise ValueError(f"tide_model must be 'gate' or 'dsg', got {tide_model!r}")
     logger.debug("done")
 
     ec = ec.loc[eval_index]
@@ -694,7 +757,11 @@ def ec_est(
         gv = g.loc[eval_index].to_numpy(dtype=float)
         # Decompose the kernel exponent: ln((EC-sb)/(so-sb)) = mean_term + tide_term
         mean_term = beta0 + beta1 * np.power(gv, npow)
-        tide_term = _sigmoid((gv - g_thr_tide) / width_tide) * np.asarray(z_sum, dtype=float)
+        if tide_model == "dsg":
+            shift = 1.0 + np.asarray(z_sum, dtype=float) / float(x_station_km)
+            tide_term = beta1 * np.power(gv, npow) * (np.power(shift, float(profile_exponent)) - 1.0)
+        else:
+            tide_term = _sigmoid((gv - g_thr_tide) / width_tide) * np.asarray(z_sum, dtype=float)
         components = pd.DataFrame(
             {
                 "g": gv,
@@ -706,6 +773,14 @@ def ec_est(
             },
             index=eval_index,
         )
+        if tide_model == "dsg":
+            components["x2_km"] = x2_from_mean_term(
+                mean_term, so, sb, float(x_station_km), float(profile_exponent)
+            )
+            if float(so_x2_scale_km) > 0.0:
+                components["so_t"] = so_from_x2(
+                    components["x2_km"].to_numpy(), so, float(so_x2_scale_km), float(so_x2_exponent)
+                )
         return ec, components
 
     return ec
@@ -741,3 +816,75 @@ def ec_kernel(g, z_sum, beta0, beta1, npow, so, sb, g_thr_tide, width_tide):
         ec[i] = np.exp(ecfrac) * (so - sb) + sb
 
     return ec
+
+
+# X2 isohaline: 2 ppt bottom ~ 2.64 mS/cm surface (D-1641), in this package's uS/cm.
+X2_EC_US_CM = 2640.0
+
+
+@numba.jit
+def ec_kernel_dsg(g, z_sum, beta0, beta1, npow, so, sb, x_station_km, profile_exponent,
+                  so_x2_scale_km=0.0, so_x2_exponent=0.0):
+    """EC kernel with the tide as a displacement along a self-similar profile.
+
+    Following the Delta Salinity Gradient model (Hutton et al. 2016), salinity
+    depends on position only through ``X / X2``, with
+    ``ln((S-sb)/(so-sb)) = tau * (X/X2)**m``. Barotropic tidal advection moves
+    the station by ``xi(t)`` (km, landward positive = water from upstream), so
+
+        y(t) = beta0 + beta1 * g**npow * (1 + xi/x_station_km)**m
+
+    with ``xi = z_sum`` (lagged-stage taps in km). The tidal factor multiplies
+    the mean log-ratio, so the tidal swing scales with the local profile slope
+    and y never changes sign. ``xi <= -x_station_km`` is unphysical and yields NaN.
+
+    If ``so_x2_scale_km > 0`` the ocean end-member varies with X2 (Hutton
+    et al. 2016, eq. 6), all in uS/cm:
+
+        So(X2) = so + (2640 - so) * exp(-(X2 / so_x2_scale_km)**so_x2_exponent)
+
+    with X2 from the mean term (see :func:`x2_from_mean_term`, using ``so``),
+    and y rescaled by ``tau(So)/tau(so)``, ``tau(S) = ln((2640-sb)/(S-sb))``,
+    so the 2640 uS/cm isohaline stays at X2.
+    """
+    ntime = len(g)
+    ec = np.empty(ntime, dtype=float)
+    use_so_x2 = so_x2_scale_km > 0.0
+    tau_ref = np.log((X2_EC_US_CM - sb) / (so - sb))
+    for i in range(ntime):
+        if i == 0:
+            ec[i] = np.nan
+            continue
+        shift = 1.0 + z_sum[i] / x_station_km
+        if shift <= 0.0:
+            ec[i] = np.nan
+            continue
+        mean_term = beta0 + beta1 * g[i] ** npow
+        so_t = so
+        scale = 1.0
+        if use_so_x2:
+            if mean_term >= 0.0:
+                ec[i] = np.nan
+                continue
+            x2 = x_station_km * (tau_ref / mean_term) ** (1.0 / profile_exponent)
+            so_t = so + (X2_EC_US_CM - so) * np.exp(-((x2 / so_x2_scale_km) ** so_x2_exponent))
+            scale = np.log((X2_EC_US_CM - sb) / (so_t - sb)) / tau_ref
+        ecfrac = scale * mean_term * shift ** profile_exponent
+        ec[i] = np.exp(ecfrac) * (so_t - sb) + sb
+    return ec
+
+
+def so_from_x2(x2_km, so, so_x2_scale_km, so_x2_exponent):
+    """Ocean end-member (uS/cm) as a function of X2 (Hutton et al. 2016, eq. 6)."""
+    x2 = np.asarray(x2_km, dtype=float)
+    return so + (X2_EC_US_CM - so) * np.exp(-np.power(x2 / so_x2_scale_km, so_x2_exponent))
+
+
+def x2_from_mean_term(mean_term, so, sb, x_station_km, profile_exponent):
+    """Implied X2 (km) from the tidally averaged log-ratio at the station.
+
+    Inverts ``mean_term = tau * (x_station_km / X2)**m`` with
+    ``tau = ln((2640 - sb) / (so - sb))`` (2.64 mS/cm expressed in uS/cm).
+    """
+    tau = np.log((X2_EC_US_CM - sb) / (so - sb))
+    return x_station_km * np.power(tau / np.asarray(mean_term, dtype=float), 1.0 / profile_exponent)

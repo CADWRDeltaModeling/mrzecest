@@ -82,7 +82,17 @@ def validate_fit_config(cfg: dict) -> None:
             if set(b0spec.keys()) != {"fix", "value"}:
                 raise ValueError("fit_run.inner.b0 must have exactly keys: ['fix','value']")
             _ = bool(b0spec["fix"])
-            _ = float(b0spec["value"])    
+            _ = float(b0spec["value"])
+        if "ec_abs_floor" in inner and not float(inner["ec_abs_floor"]) >= 0.0:
+            raise ValueError(
+                f"fit_run.inner.ec_abs_floor must be >= 0 (uS/cm), got {inner['ec_abs_floor']}"
+            )
+    err = fit_run.get("touchup_error_model")
+    if err is not None:
+        if not isinstance(err, dict) or set(err) != {"abs", "rel"}:
+            raise ValueError("fit_run.touchup_error_model must be a mapping with exactly keys ['abs','rel']")
+        if float(fit_run.get("touchup_weight_power", 0.0)) != 0.0:
+            raise ValueError("fit_run.touchup_error_model and touchup_weight_power are mutually exclusive")
 
 
 def validate_model(model: dict) -> None:
@@ -135,6 +145,19 @@ def validate_model(model: dict) -> None:
             raise ValueError(f"model.front['{k}'] must be finite")
     if not (0.0 < float(front["width_frac"]) < 1.0):
         raise ValueError("model.front.width_frac must be in (0, 1)")
+    tide_model = model.get("tide_model", "gate")
+    if tide_model not in ("gate", "dsg"):
+        raise ValueError(f"model.tide_model must be 'gate' or 'dsg', got {tide_model!r}")
+    if tide_model == "dsg":
+        for k in ("x_station_km", "profile_exponent"):
+            v = model.get(k)
+            if v is None or not float(v) > 0.0:
+                raise ValueError(f"tide_model 'dsg' requires model['{k}'] > 0, got {v}")
+        if float(model.get("so_x2_scale_km", 0.0)) > 0.0:
+            if not float(model.get("so_x2_exponent", 0.0)) > 0.0:
+                raise ValueError("so_x2_scale_km > 0 requires so_x2_exponent > 0")
+            if not sb < 2640.0 < so:
+                raise ValueError(f"so_x2 (Hutton eq. 6) requires sb < 2640 uS/cm < so; got sb={sb}, so={so}")
  
 
 
@@ -202,7 +225,8 @@ def build_model_from_fit(config_yml, x_res, coefs, *, front_spec: dict) -> dict:
             "gthr": float(front_spec["gthr"]),
             "energy_ref": float(front_spec["energy_ref"]),
             "width_frac": float(front_spec["width_frac"]),
-        }
+        },
+        "tide_model": "gate",
     }
 
     validate_model(model)
@@ -283,6 +307,13 @@ def read_model_yaml(yml):
             "width_frac": float(front_cfg["width_frac"]),
         },
     }
+    tide = cfg.get("tide") or {"model": "gate"}
+    out["tide_model"] = str(tide["model"])
+    if out["tide_model"] == "dsg":
+        out["x_station_km"] = float(tide["x_station_km"])
+        out["profile_exponent"] = float(tide["profile_exponent"])
+        out["so_x2_scale_km"] = float(tide.get("so_x2_scale_km", 0.0))
+        out["so_x2_exponent"] = float(tide.get("so_x2_exponent", 0.0))
     validate_model(out)
     return out
 
@@ -334,6 +365,14 @@ def write_model_yaml(model, yml):
             "b1": float(model["b1"]),
         },
     }
+    tide_model = model.get("tide_model", "gate")
+    out["tide"] = {"model": tide_model}
+    if tide_model == "dsg":
+        out["tide"]["x_station_km"] = float(model["x_station_km"])
+        out["tide"]["profile_exponent"] = float(model["profile_exponent"])
+        if float(model.get("so_x2_scale_km", 0.0)) > 0.0:
+            out["tide"]["so_x2_scale_km"] = float(model["so_x2_scale_km"])
+            out["tide"]["so_x2_exponent"] = float(model["so_x2_exponent"])
     with open(yml, "w") as stream:
         yaml.safe_dump(out, stream, sort_keys=False, default_flow_style=False)
 
