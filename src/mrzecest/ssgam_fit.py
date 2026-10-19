@@ -5,7 +5,7 @@ and the stage taps (km), plus optionally the tidal-energy exponents ``kappa``
 (intrusion length uses ``G (E/E_ref)**-kappa``) and ``gamma`` (displacement
 scaled by ``(E/E_ref)**-gamma``). Fixed: ``area_coef``, ``g0``,
 ``x2_exponent`` (b), ``x_station_km``, ``g_ref``, ``anchor_ec``, ``sb``,
-``energy_ref`` and the knot vector.
+``energy_ref``, the memory-law exponent ``memory_gamma`` and the knot vector.
 The fit runs in two stages: the profile alone with the warm-start coordinate,
 then all free parameters jointly. :func:`fit_ssgam_multi` does the same for
 several stations sharing one flow chain, intrusion length and profile.
@@ -21,8 +21,8 @@ import scipy.optimize
 from mrzecest.ec_boundary import build_common_features
 from mrzecest.ec_boundary_fit import touchup_error_weights
 from mrzecest.ssgam import (
-    PAD, TIDE_MODEL, basis_at, coefs_from_phi, kernel_args, log_anchor_target, phi_from_coefs,
-    profile_bounds, ssgam_g, ssgam_kernel, validate_ssgam_model,
+    MEMORY_GAMMA_DEFAULT, PAD, TIDE_MODEL, basis_at, coefs_from_phi, kernel_args, log_anchor_target,
+    phi_from_coefs, profile_bounds, ssgam_g, ssgam_kernel, validate_ssgam_model,
 )
 
 logger = logging.getLogger(__name__)
@@ -77,7 +77,7 @@ def initial_phi(r, obs, sb, knots, degree, floor=10.0, ocean_ec=None):
 def fit_ssgam(seed, ndo, elev, ec_obs, *, start, end, x2_exponent, n_basis=7, x_station_km=54.0,
               g_ref=1.0e4, anchor_ec=2640.0, sb=200.0, beta_bounds=(9.5, 11.5), error_model=None,
               curvature_penalty=0.0, fit_energy_g=False, fit_energy_xi=False, energy_ref=None,
-              kappa_bounds=(-1.0, 2.0), gamma_bounds=(-0.5, 1.0)):
+              kappa_bounds=(-1.0, 2.0), gamma_bounds=(-0.5, 1.0), memory_gamma=None):
     """Fit an ssgam model by weighted least squares on the EC scale.
 
     Parameters
@@ -119,6 +119,10 @@ def fit_ssgam(seed, ndo, elev, ec_obs, *, start, end, x2_exponent, n_basis=7, x_
         nonzero exponent, otherwise the May-Oct median over the fit window.
     kappa_bounds, gamma_bounds : tuple of float
         Bounds on ``kappa`` and ``gamma``.
+    memory_gamma : float or None
+        Fixed memory-law exponent of ``G`` (see :mod:`mrzecest.memory_law`): 1 is
+        the g-model, 0 Monismith's prismatic law. None uses the seed's value for an
+        ssgam seed, otherwise 1.
 
     Returns
     -------
@@ -146,13 +150,18 @@ def fit_ssgam(seed, ndo, elev, ec_obs, *, start, end, x2_exponent, n_basis=7, x_
 
     area_coef = float(seed["area_coef"])
     g0 = float(seed.get("g0", 5000.0))
+    if memory_gamma is None:
+        memory_gamma = (float(seed.get("memory_gamma", MEMORY_GAMMA_DEFAULT))
+                        if seed["tide_model"] == TIDE_MODEL else MEMORY_GAMMA_DEFAULT)
+    memory_gamma = float(memory_gamma)
     g_cache = {}
 
     def g_for(beta):
         if beta not in g_cache:
             if len(g_cache) >= 4:
                 g_cache.pop(next(iter(g_cache)))
-            g_cache[beta] = ssgam_g(ctx, beta, area_coef, g0)[0]
+            g_cache[beta] = ssgam_g(ctx, beta, area_coef, g0, memory_gamma=memory_gamma,
+                                    x2_exponent=x2_exponent, g_ref=g_ref)[0]
         return g_cache[beta]
 
     beta0 = float(seed["beta_log10"])
@@ -247,8 +256,8 @@ def fit_ssgam(seed, ndo, elev, ec_obs, *, start, end, x2_exponent, n_basis=7, x_
     free_joint[3] = fit_energy_xi
     v2, result = solve(v1, free_joint)
     logger.info("ssgam stage 2 (joint): success=%s nfev=%d weighted rms=%.4g kappa=%.3g gamma=%.3g "
-                "elapsed=%.0fs", result.success, result.nfev, rms(v2), v2[2], v2[3],
-                time.perf_counter() - t_start)
+                "memory_gamma=%g elapsed=%.0fs", result.success, result.nfev, rms(v2), v2[2], v2[3],
+                memory_gamma, time.perf_counter() - t_start)
     result.x = v2
 
     model = {
@@ -257,6 +266,7 @@ def fit_ssgam(seed, ndo, elev, ec_obs, *, start, end, x2_exponent, n_basis=7, x_
         "area_coef": area_coef,
         "beta_log10": float(v2[0]),
         "g0": g0,
+        "memory_gamma": memory_gamma,
         "filter_setup": dict(seed["filter_setup"]),
         "afilt": [float(a) for a in v2[i_tap:]],
         "x_station_km": float(x_station_km),
@@ -331,6 +341,8 @@ def fit_ssgam_multi(seed, ndo, elev, ec_obs, *, start, end, x_prior, reference_s
     """
     if seed["tide_model"] != TIDE_MODEL or seed.get("stations") or seed.get("ocean_ec") is not None:
         raise ValueError("seed must be a single-station ssgam model without ocean_ec")
+    if float(seed.get("memory_gamma", MEMORY_GAMMA_DEFAULT)) != MEMORY_GAMMA_DEFAULT:
+        raise ValueError("fit_ssgam_multi supports only the g-model memory law (memory_gamma = 1)")
     if reference_station not in ec_obs:
         raise ValueError(f"ec_obs has no reference station {reference_station!r}")
     others = [s for s in ec_obs if s != reference_station]

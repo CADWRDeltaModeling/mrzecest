@@ -11,7 +11,9 @@ displaced, intrusion-scaled coordinate:
     EC(t) = sb + 1 / (exp(-f) + 1/(So - sb))     (saturates at So; ~unchanged where exp(f) << So)
 
 ``G`` is the antecedent outflow from :func:`mrzecest.ec_boundary.gcalc` driven
-by area-adjusted NDO (no stratification term). ``E`` is tidal energy (40h
+by area-adjusted NDO (no stratification term); ``memory_gamma != 1`` replaces that
+memory law by the family in :mod:`mrzecest.memory_law` (0 = Monismith 2017,
+prismatic). ``E`` is tidal energy (40h
 low-pass of squared tidal stage); ``kappa > 0`` makes spring tides act like
 less outflow on the intrusion length, ``gamma > 0`` makes the displacement grow
 less than linearly with tidal amplitude. ``kappa = gamma = 0`` (the default)
@@ -32,6 +34,7 @@ import yaml
 from scipy.interpolate import BSpline
 
 from mrzecest.ec_boundary import build_common_features, gcalc, ndo_mod
+from mrzecest.memory_law import g_kernel_memory, memory_m
 
 TIDE_MODEL = "ssgam"
 PAD = pd.Timedelta("9D")
@@ -42,6 +45,8 @@ _REQUIRED = (
 )
 # models fitted before the energy terms carry none of these keys
 ENERGY_DEFAULTS = {"energy_ref": 1.0, "energy_g_exponent": 0.0, "energy_xi_exponent": 0.0}
+# 1 = the g-model's memory law; models without the key use it
+MEMORY_GAMMA_DEFAULT = 1.0
 
 
 def profile_bounds(knots, degree):
@@ -179,21 +184,42 @@ def kernel_args(model):
     return args
 
 
-def ssgam_g(ctx, beta_log10, area_coef, g0):
+def ssgam_g(ctx, beta_log10, area_coef, g0, memory_gamma=MEMORY_GAMMA_DEFAULT, x2_exponent=None,
+            g_ref=None):
     """Area-adjusted NDO and antecedent outflow G on ``ctx['eval_index']``.
 
     Parameters
     ----------
     ctx : dict
         Output of :func:`mrzecest.ec_boundary.build_common_features`.
+    beta_log10, area_coef, g0 : float
+        g-model rate, storage area coefficient and initial G (cfs).
+    memory_gamma : float, default 1
+        Memory-law exponent (see :mod:`mrzecest.memory_law`); 1 is the g-model
+        (:func:`mrzecest.ec_boundary.gcalc`), 0 is Monismith's prismatic law.
+    x2_exponent, g_ref : float, optional
+        ``p`` and ``Q0`` of the memory law; required when ``memory_gamma != 1``.
 
     Returns
     -------
     g, q : numpy.ndarray
     """
     q = ndo_mod(ctx["ndo"], ctx["d_elev_filt"], area_coef, None, 0.0)
-    g = gcalc(q, log10beta=beta_log10, g0=g0)
-    return g.to_numpy(dtype=float), q.squeeze().to_numpy(dtype=float)
+    if float(memory_gamma) == 1.0:
+        g = gcalc(q, log10beta=beta_log10, g0=g0).to_numpy(dtype=float)
+    else:
+        if x2_exponent is None or g_ref is None:
+            raise ValueError("memory_gamma != 1 needs x2_exponent and g_ref")
+        g = g_kernel_memory(q.squeeze().to_numpy(dtype=float), 10.0 ** float(beta_log10), g0,
+                            ctx["dt"].total_seconds(), g_ref, memory_m(x2_exponent, memory_gamma))
+    return g, q.squeeze().to_numpy(dtype=float)
+
+
+def model_g(ctx, model, beta_log10=None):
+    """:func:`ssgam_g` with the flow-chain settings of ``model`` (``beta_log10`` may be overridden)."""
+    return ssgam_g(ctx, model["beta_log10"] if beta_log10 is None else beta_log10, model["area_coef"],
+                   model["g0"], memory_gamma=float(model.get("memory_gamma", MEMORY_GAMMA_DEFAULT)),
+                   x2_exponent=model["x2_exponent"], g_ref=model["g_ref"])
 
 
 def validate_ssgam_model(model):
@@ -230,6 +256,8 @@ def validate_ssgam_model(model):
         raise ValueError(f"afilt length {len(model['afilt'])} != filter_length {fs['filter_length']}")
     if not float(model.get("energy_ref", 1.0)) > 0.0:
         raise ValueError(f"energy_ref must be > 0, got {model['energy_ref']}")
+    if not np.isfinite(float(model.get("memory_gamma", MEMORY_GAMMA_DEFAULT))):
+        raise ValueError(f"memory_gamma must be finite, got {model['memory_gamma']}")
     if model.get("ocean_ec") is not None and not float(model["ocean_ec"]) > float(model["anchor_ec"]):
         raise ValueError(f"ocean_ec must exceed anchor_ec, got {model['ocean_ec']}")
     if model.get("reference_station", "mrz") in model.get("stations", {}):
@@ -358,6 +386,7 @@ def read_ssgam_yaml(path):
         "area_coef": float(cfg["physics"]["area_coef"]),
         "beta_log10": float(cfg["g_model"]["beta_log10"]),
         "g0": float(cfg["g_model"]["g0"]),
+        "memory_gamma": float(cfg["g_model"].get("memory_gamma", MEMORY_GAMMA_DEFAULT)),
         "filter_setup": {
             "dt": str(fs["dt"]),
             "k0": int(fs["k0"]),
@@ -417,6 +446,8 @@ def write_ssgam_yaml(model, path):
             **{k: float(model.get(k, v)) for k, v in ENERGY_DEFAULTS.items()},
         },
     }
+    if float(model.get("memory_gamma", MEMORY_GAMMA_DEFAULT)) != MEMORY_GAMMA_DEFAULT:
+        out["g_model"]["memory_gamma"] = float(model["memory_gamma"])
     if model.get("ocean_ec") is not None:
         out["tide"]["ocean_ec"] = float(model["ocean_ec"])
     if model.get("stations"):
@@ -453,7 +484,7 @@ def ec_est_ssgam(ndo, elev, model, start=None, end=None, return_components=False
     validate_ssgam_model(model)
     ctx = build_common_features(ndo=ndo, elev=elev, filter_setup=model["filter_setup"], pad=PAD,
                                 start=start, end=end)
-    g, q = ssgam_g(ctx, model["beta_log10"], model["area_coef"], model["g0"])
+    g, q = model_g(ctx, model)
     xi = ctx["Z"].to_numpy(dtype=float) @ np.asarray(model["afilt"], dtype=float)
     energy = ctx["energy"].squeeze().to_numpy(dtype=float)
     kargs = kernel_args(model)
