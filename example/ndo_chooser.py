@@ -5,24 +5,32 @@ import matplotlib.pyplot as plt
 
 import numpy as np
 
+NDO_SOURCES = ("dayflow", "dsm2", "ndoi_smcd")
+
 
 def get_ndo(ndo_source: str, freq) -> pd.Series:
     """Obtain example ndo source from various locations, including Dayflow or DSM2."""
-    if ndo_source == "dsm2":
-        ndo_dsm = pd.read_csv(
-            "./data/dsm2_ndo_hist.csv", header=0, index_col=0, parse_dates=["datetime"]
+    fill_limit = 4
+    if ndo_source in ("dsm2", "ndoi_smcd"):
+        fn = "ndoi_dsm2_without_smcd.csv" if ndo_source == "dsm2" else "ndoi_dsm2_with_smcd.csv"
+        ndo = pd.read_csv(
+            f"./data/{fn}",
+            header=0, index_col=0, parse_dates=["date"], comment="#"
         ).squeeze()
-        ndo = ndo_dsm
+        # Starts after the June 2004 Jones Tract breach; fill_limit spans the 2010-01-03..10 gap in the files.
+        ndo = ndo.loc["2004-06-10":]
+        fill_limit = 8
     elif ndo_source == "dayflow":
         ndo2 = read_ts(
             "//cnrastore-bdo/Modeling_Data/dayflow/dayflow_ndoi_flow_2000_9999.csv"
-        ).loc["2000":"2025",:]
-        ndo2 = ndo2.squeeze()
-        ndo2.loc[ndo2 < -2000.0] = np.nan
-        ndo2 = ndo2.interpolate(limit=4)
-        ndo = ndo2
+        ).loc["2000":"2025-09-20",:]
+        ndo = ndo2.squeeze()
+    else:
+        raise ValueError(f"Unknown ndo_source {ndo_source!r}; expected one of {NDO_SOURCES}")
 
     ndo = ndo.asfreq("d")
+    ndo.loc[ndo < -2000.0] = np.nan
+    ndo = ndo.interpolate(limit=fill_limit)
     ndo = ndo.to_period("d")
     ndo15 = rhistinterp(ndo, freq, lowbound=-2000.0)
     ndo15 = ndo15.asfreq(freq)

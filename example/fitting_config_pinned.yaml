@@ -1,0 +1,49 @@
+envvar:
+  fit_suffix: pinned
+
+output_file: fit_pinned.csv
+so: 60000.0  # Pinned (not in outer_params); ~ocean upper end
+sb: 200.0
+width_frac_tide: 0.6  # fractional width of the bounded tidal gate W(g)=sigmoid((g-g_thr_tide)/(width_frac_tide*g_thr_tide));
+                      # broad => a high plateau across the saline range rather than a sharp bump.
+
+filter_setup:
+  dt: 3h
+  k0: 6
+  filter_length: 13
+  centering: causal
+
+fit_run:
+  start: "2015-05-05"       # The fitting period. Data must amply cover this period
+  end: "2025-09-01"
+  solver: powell            # L-BFGS-B  or powell. L-BFGS-B is faster, but tends to get stuck
+  tol: 5e-3
+  touchup_weight_power: 0.7
+  inner:
+    b0:
+      fix: true
+      value: 0.0
+    weight_power: 0.7
+  outer_params:
+    - key: beta_log10
+      x0: 10.32
+      bounds: [9.5, 11.5]
+    - key: npow
+      x0: 0.62
+      bounds: [0.2, 0.8]
+    - key: area_coef        # Pinned via equal bounds; ~4.0e9 from observed/modeled Martinez flow analysis (2-10 d band)
+      scale: 1e9
+      x0: -4.0
+      bounds: [-4.0, -4.0]
+    - key: energy_coef
+      scale: 1000.0
+      x0: 3.59
+      bounds: [0., 6.]
+    - key: g_thr_tide
+      x0: 27000
+      bounds: [5000, 60000]
+      scale: 1.0
+    - key: width_frac_tide
+      x0: 0.35
+      bounds: [0.15, 1.0]
+      scale: 1.0

@@ -1,3 +1,6 @@
+import logging
+import time
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -12,6 +15,8 @@ from mrzecest.ec_boundary_fit import (
 from mrzecest.ec_boundary import ec_est_yaml
 from mrzecest.fitting_util import write_model_yaml, compare_metrics
 
+
+logger = logging.getLogger(__name__)
 
 FILTER_LENGTH = 13
 
@@ -127,9 +132,12 @@ def test_touchup_reduces_or_holds_sse(tmp_path):
     cfg = _config()
     model_glm = _seed_model()
 
+    t0 = time.perf_counter()
     model_ls, result = touchup_least_squares(
         cfg, model_glm, elev=elev, ndo=ndo, ec_obs=ec_obs
     )
+    fit_elapsed = time.perf_counter() - t0
+    logger.info("touchup_least_squares fit took %.3f s", fit_elapsed)
 
     assert np.isfinite(result.cost)
 
@@ -142,8 +150,12 @@ def test_touchup_reduces_or_holds_sse(tmp_path):
     pad = pd.Timedelta("9d")
     ndo_in = ndo.loc[fit_start:fit_end]
     elev_in = elev.loc[fit_start - pad : fit_end + pad]
+
+    t0 = time.perf_counter()
     est_glm = ec_est_yaml(ndo_in, elev_in, str(glm_yaml))
     est_ls = ec_est_yaml(ndo_in, elev_in, str(ls_yaml))
+    eval_elapsed = time.perf_counter() - t0
+    logger.info("ec_est_yaml evaluation (both models) took %.3f s", eval_elapsed)
 
     obs = ec_obs.loc[fit_start:fit_end]
     sse_glm = _sse(obs, est_glm)
